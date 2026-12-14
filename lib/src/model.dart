@@ -157,9 +157,9 @@ final class StructuralModel {
   /// Factors on the components' process noise over spans of time, sorted by
   /// component and then by start. Empty by default.
   ///
-  /// [smooth], [forecast], [logLikelihood], [diagnose] and `fit` all see
-  /// them, and the result stays exact: every step that crosses the end of a
-  /// span is predicted in pieces, one on each side.
+  /// [smooth], [filter], [forecast], [logLikelihood], [diagnose] and `fit` all
+  /// see them, and the result stays exact: every step that crosses the end of
+  /// a span is predicted in pieces, one on each side.
   final List<NoiseScale> noiseScales;
 
   /// How the prior on the first step's state is specified.
@@ -374,7 +374,86 @@ final class StructuralModel {
     RtsSmoother(components, initialization: initialization)
       ..smoothInPlace(timeline, filtered)
       ..combineDiffuse(filtered, steps: _stepsWorthFolding(timeline));
-    return _report(timeline, filtered, signal);
+    final moments = _moments(timeline, filtered, signal);
+    return newSmoothingResult(
+      coefficients: _coefficients(timeline, filtered, blockOffsets(components)),
+      times: moments.times,
+      mean: moments.mean,
+      variance: moments.variance,
+      trendIndex: _trendIndex(),
+      logMarginalLikelihood: filtered.logLikelihood,
+      measurementVariance: measurementVariance,
+      componentMeans: moments.componentMeans,
+      componentVariances: moments.componentVariances,
+      componentSlopes: moments.slopes,
+      componentSlopeVariances: moments.slopeVariances,
+    );
+  }
+
+  /// What the model knew at each time: the moments given the [observations]
+  /// up to it, reported at the observation times or, if [grid] is given, at
+  /// the grid times.
+  ///
+  /// One forward pass and no backward pass. Where [smooth] lets a later
+  /// reading revise an earlier estimate, this reports each estimate as it
+  /// stood then, for backtests and for rules that act on the estimate of
+  /// their day. At a grid time between two readings it is the forecast from
+  /// the readings before. Under [ExactDiffuse] the model's flat directions
+  /// are estimated at each time from the readings up to it; a time before
+  /// they determine them gets a NaN mean and an infinite variance.
+  ///
+  /// [grid] and [signal] work as for [smooth].
+  ///
+  /// Throws [UnderdeterminedModelException] when the data cannot determine the
+  /// model's flat directions (see [initialization]), [ArgumentError] for
+  /// unsorted or non-finite input, and for a [signal] that is empty or names a
+  /// component the model does not have.
+  FilteringResult filter(
+    List<Observation> observations, {
+    List<double>? grid,
+    Set<int>? signal,
+  }) {
+    _checkSignal(signal);
+    final timeline = Timeline.merge(observations, grid);
+    final filtered = KalmanFilter(
+      components,
+      measurementVariance: measurementVariance,
+      initialization: initialization,
+      noiseScales: noiseScales,
+    ).run(timeline, keepHistory: true, conditionOnPast: true);
+    final moments = _moments(timeline, filtered, signal);
+    final undetermined = filtered.undetermined;
+    if (undetermined != null) {
+      final outputs = timeline.outputIndices;
+      for (var k = 0; k < outputs.length; k++) {
+        if (undetermined[outputs[k]] == 0) continue;
+        for (final list in [
+          moments.mean,
+          ...moments.componentMeans,
+          ...moments.slopes.nonNulls,
+        ]) {
+          list[k] = double.nan;
+        }
+        for (final list in [
+          moments.variance,
+          ...moments.componentVariances,
+          ...moments.slopeVariances.nonNulls,
+        ]) {
+          list[k] = double.infinity;
+        }
+      }
+    }
+    return newFilteringResult(
+      times: moments.times,
+      mean: moments.mean,
+      variance: moments.variance,
+      trendIndex: _trendIndex(),
+      measurementVariance: measurementVariance,
+      componentMeans: moments.componentMeans,
+      componentVariances: moments.componentVariances,
+      componentSlopes: moments.slopes,
+      componentSlopeVariances: moments.slopeVariances,
+    );
   }
 
   /// Projects the signal past the last observation, at each time in
@@ -464,7 +543,7 @@ final class StructuralModel {
     }
   }
 
-  /// The steps [_report] and [_coefficients] will read: the output grid, plus
+  /// The steps [_moments] and [_coefficients] will read: the output grid, plus
   /// the last step, where the regression coefficients are taken from.
   ///
   /// Folding the flat directions into a step costs `O(stateDim^2 * d)`, so on
@@ -491,17 +570,22 @@ final class StructuralModel {
         keepHistory: keepHistory,
       );
 
-  /// Collapses the smoothed states down to the quantities callers actually
-  /// plot: the signal, its variance, each component's share, and each
-  /// component's rate where it has one.
+  /// Collapses the kept states down to the quantities callers actually plot:
+  /// the signal, its variance, each component's share, and each component's
+  /// rate where it has one.
   ///
   /// The signal is the sum over [included], or over every component when it
   /// is null.
-  SmoothingResult _report(
-    Timeline timeline,
-    FilterResult filtered,
-    Set<int>? included,
-  ) {
+  ({
+    Float64List times,
+    Float64List mean,
+    Float64List variance,
+    List<Float64List> componentMeans,
+    List<Float64List> componentVariances,
+    List<Float64List?> slopes,
+    List<Float64List?> slopeVariances,
+  })
+  _moments(Timeline timeline, FilterResult filtered, Set<int>? included) {
     final n = stateDim;
     final indices = timeline.outputIndices;
     final count = indices.length;
@@ -600,18 +684,14 @@ final class StructuralModel {
       }
     }
 
-    return newSmoothingResult(
-      coefficients: _coefficients(timeline, filtered, offsets),
+    return (
       times: times,
       mean: signal,
       variance: signalVariance,
-      trendIndex: _trendIndex(),
-      logMarginalLikelihood: filtered.logLikelihood,
-      measurementVariance: measurementVariance,
       componentMeans: componentMeans,
       componentVariances: componentVariances,
-      componentSlopes: slopes,
-      componentSlopeVariances: slopeVariances,
+      slopes: slopes,
+      slopeVariances: slopeVariances,
     );
   }
 

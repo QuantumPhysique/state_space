@@ -68,6 +68,12 @@ covariance work), and the flat directions are integrated out in closed form at
 the end of the pass. The smoother reuses the same gains and recombines by the
 law of total variance.
 
+`filter` needs the flat directions as the readings so far estimate them. The
+information `M` and its right-hand side grow one reading at a time, so at each
+output step it solves the system as it stands there and folds that estimate in
+the same way. Until the system is non-singular, the step is reported as
+undetermined.
+
 The integration leaves a `log|M|` term, which makes the result exactly the
 **restricted** likelihood. It is comparable across models only when the diffuse
 structure matches; see

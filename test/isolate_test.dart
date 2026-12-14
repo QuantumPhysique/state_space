@@ -183,6 +183,9 @@ void main() {
       final forecast = await Isolate.run(() => model.forecast(data, horizon));
       expect(forecast.mean, model.forecast(data, horizon).mean);
 
+      final known = await Isolate.run(() => model.filter(data));
+      expect(known.mean, model.filter(data).mean);
+
       final diagnostics = await Isolate.run(() => model.diagnose(data));
       expect(diagnostics.residuals, model.diagnose(data).residuals);
       expect(

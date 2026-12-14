@@ -258,8 +258,8 @@ final model = StructuralModel(
 
 The factor sets how far the component may wander inside the span, twice as
 far here, since 4 on a variance is 2 on a standard deviation; where it goes,
-the readings decide. `smooth`, `forecast`, `logLikelihood`, `diagnose` and
-`fit` all see the spans, and stay exact. A span with
+the readings decide. `smooth`, `filter`, `forecast`, `logLikelihood`,
+`diagnose` and `fit` all see the spans, and stay exact. A span with
 `to: double.infinity` reaches into every forecast. Two spans of one component
 must not overlap. `fit` estimates the parameters with the spans in place, not
 the spans themselves.

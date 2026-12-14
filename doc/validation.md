@@ -27,6 +27,15 @@ ending. The smoothed mean and variance at the readings and between them, a
 forecast across the last span's start, and the restricted likelihood agree to
 1e-9, the variances relative to their size.
 
+## Filtering equals smoothing the readings so far
+
+At the last reading there is nothing later to smooth against.
+`test/forecast_test.dart` checks that `filter` at each reading of a trend plus
+a Matérn equals the last entry of `smooth` on the readings up to it, to 1e-9:
+the signal, its variance, the slope and the Matérn's share. At the first
+reading, which cannot fix the slope, it checks the NaN mean and infinite
+variance, and at a grid time between readings the forecast from those before.
+
 ## The seasonal component equals its own closed-form kernel
 
 The rotation is orthogonal and its driving noise isotropic, so `A(t−u) Q A(t'−u)'`

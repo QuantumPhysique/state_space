@@ -312,36 +312,18 @@ class RtsSmoother {
     final count = steps?.length ?? filtered.stepCount;
     for (var k = 0; k < count; k++) {
       final t = steps == null ? k : steps[k];
-      final block = t * n * d;
-
-      for (var i = 0; i < n; i++) {
-        var shift = 0.0;
-        for (var c = 0; c < d; c++) {
-          shift += sensitivity[block + i * d + c] * estimate[c];
-        }
-        mean[t * n + i] += shift;
-      }
-
-      for (var i = 0; i < n; i++) {
-        for (var c = 0; c < d; c++) {
-          var sum = 0.0;
-          for (var e = 0; e < d; e++) {
-            sum += sensitivity[block + i * d + e] * spread[e * d + c];
-          }
-          scaled[i * d + c] = sum;
-        }
-      }
-      final here = t * n * n;
-      for (var i = 0; i < n; i++) {
-        for (var j = i; j < n; j++) {
-          var sum = 0.0;
-          for (var c = 0; c < d; c++) {
-            sum += scaled[i * d + c] * sensitivity[block + j * d + c];
-          }
-          cov[here + i * n + j] += sum;
-          if (i != j) cov[here + j * n + i] += sum;
-        }
-      }
+      foldFlatDirections(
+        mean,
+        cov,
+        sensitivity,
+        t,
+        t,
+        estimate,
+        spread,
+        scaled,
+        stateDim: n,
+        diffuseDim: d,
+      );
     }
   }
 

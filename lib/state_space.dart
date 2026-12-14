@@ -34,7 +34,8 @@
 /// ## Documentation
 ///
 /// * [Getting started](https://github.com/QuantumPhysique/state_space/blob/main/doc/getting-started.md):
-///   grids, slopes, forecasts, unequal readings, noise floors, isolates
+///   grids, slopes, forecasts, filtering, unequal readings, noise floors,
+///   isolates
 /// * [Choosing a model](https://github.com/QuantumPhysique/state_space/blob/main/doc/choosing-a-model.md):
 ///   which components, and how to compare them
 /// * [Components](https://github.com/QuantumPhysique/state_space/blob/main/doc/components.md):
@@ -64,5 +65,10 @@ export 'src/noise_scale.dart';
 export 'src/observation.dart';
 export 'src/parameter_spec.dart';
 export 'src/result.dart'
-    hide newCoefficient, newFitResult, newForecastResult, newSmoothingResult;
+    hide
+        newCoefficient,
+        newFilteringResult,
+        newFitResult,
+        newForecastResult,
+        newSmoothingResult;
 export 'src/time_axis.dart';

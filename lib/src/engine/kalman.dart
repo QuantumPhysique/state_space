@@ -43,6 +43,7 @@ class FilterResult {
     this.predictedSensitivity,
     this.residualTimes,
     this.standardisedResiduals,
+    this.undetermined,
   });
 
   /// States in the model.
@@ -125,7 +126,8 @@ class FilterResult {
   /// is the right combination after the backward pass, and at the last step,
   /// and a mixture of two conditionings anywhere else. A genuine filtered
   /// state under a flat prior needs the estimate rebuilt from the data up to
-  /// that step, which nothing in this package currently asks for.
+  /// that step, which [KalmanFilter.run] does when asked to condition on the
+  /// past.
   final Float64List? stateSensitivity;
 
   /// The same, before each step's update.
@@ -139,6 +141,12 @@ class FilterResult {
   /// [recursiveResiduals] for what they are under a flat prior, which is not
   /// quite the obvious thing.
   final Float64List? standardisedResiduals;
+
+  /// One flag per step, set at each output step whose observations so far do
+  /// not yet determine the flat directions. Populated only by a pass asked to
+  /// condition on the past with flat directions to fold in; the moments kept
+  /// at a flagged step are those given the flat directions at zero.
+  final Uint8List? undetermined;
 
   /// Whether anything is left to estimate a noise level from.
   ///
@@ -356,14 +364,37 @@ class KalmanFilter {
 
   /// Runs the forward pass. With [keepHistory] the filtered and predicted
   /// moments are retained for the RTS backward pass.
+  ///
+  /// With [conditionOnPast], which needs [keepHistory], the moments kept at
+  /// the timeline's output steps are instead those given the observations up
+  /// to each step alone: the flat directions, estimated from those
+  /// observations, are folded in there, and [FilterResult.undetermined] flags
+  /// the steps where they are not yet determined. Such a history is no input
+  /// for the backward pass.
   FilterResult run(
     Timeline timeline, {
     bool keepHistory = false,
     bool keepResiduals = false,
+    bool conditionOnPast = false,
   }) {
     final n = stateDim;
     final d = diffuseDim;
     final steps = timeline.length;
+    final fold = conditionOnPast && d > 0;
+    if (conditionOnPast && !keepHistory) {
+      throw ArgumentError('conditionOnPast needs keepHistory');
+    }
+    final outputs = timeline.outputIndices;
+    var nextOutput = 0;
+    final undetermined = fold ? Uint8List(steps) : null;
+    final past = fold
+        ? (
+            factor: Float64List(d * d),
+            estimate: Float64List(d),
+            spread: Float64List(d * d),
+            scratch: Float64List(n * d),
+          )
+        : null;
     final pieces = keepResiduals
         ? ResidualPieces(timeline.observationCount, d)
         : null;
@@ -424,6 +455,39 @@ class KalmanFilter {
         filteredCov!.setRange(t * n * n, (t + 1) * n * n, _p);
         stateSensitivity?.setRange(t * n * d, (t + 1) * n * d, _xb);
       }
+
+      if (fold) {
+        while (nextOutput < outputs.length && outputs[nextOutput] == t) {
+          nextOutput++;
+          final factor = past!.factor..setAll(0, _information);
+          if (!factorInformation(factor, d)) {
+            undetermined![t] = 1;
+            continue;
+          }
+          final estimate = past.estimate;
+          for (var c = 0; c < d; c++) {
+            estimate[c] = -_diffuseRhs[c];
+          }
+          choleskySolve(factor, d, estimate, 0);
+          final spread = past.spread..fillRange(0, d * d, 0);
+          for (var r = 0; r < d; r++) {
+            spread[r * d + r] = 1;
+            choleskySolve(factor, d, spread, r * d);
+          }
+          foldFlatDirections(
+            stateMean!,
+            filteredCov!,
+            _xb,
+            0,
+            t,
+            estimate,
+            spread,
+            past.scratch,
+            stateDim: n,
+            diffuseDim: d,
+          );
+        }
+      }
     }
 
     Float64List? diffuseMean;
@@ -473,6 +537,7 @@ class KalmanFilter {
       predictedSensitivity: predictedSensitivity,
       residualTimes: residuals?.times,
       standardisedResiduals: residuals?.values,
+      undetermined: undetermined,
     );
   }
 
@@ -909,6 +974,62 @@ class KalmanFilter {
       for (var c = 0; c < d; c++) {
         information[r * d + c] += weighted * vb[c];
       }
+    }
+  }
+}
+
+/// Adds what the flat directions contribute to the moments of [step], given
+/// their [estimate] and its covariance [spread] (`d x d`):
+///
+/// ```text
+/// E[x]   = xa + Xb dhat
+/// Var[x] = P + Xb S Xb'
+/// ```
+///
+/// [sensitivity] holds `Xb` from [sensitivityStep] on, `stateDim x diffuseDim`
+/// per step; [scratch] is `stateDim x diffuseDim` of workspace.
+void foldFlatDirections(
+  Float64List mean,
+  Float64List covariance,
+  Float64List sensitivity,
+  int sensitivityStep,
+  int step,
+  Float64List estimate,
+  Float64List spread,
+  Float64List scratch, {
+  required int stateDim,
+  required int diffuseDim,
+}) {
+  final n = stateDim;
+  final d = diffuseDim;
+  final block = sensitivityStep * n * d;
+
+  for (var i = 0; i < n; i++) {
+    var shift = 0.0;
+    for (var c = 0; c < d; c++) {
+      shift += sensitivity[block + i * d + c] * estimate[c];
+    }
+    mean[step * n + i] += shift;
+  }
+
+  for (var i = 0; i < n; i++) {
+    for (var c = 0; c < d; c++) {
+      var sum = 0.0;
+      for (var e = 0; e < d; e++) {
+        sum += sensitivity[block + i * d + e] * spread[e * d + c];
+      }
+      scratch[i * d + c] = sum;
+    }
+  }
+  final here = step * n * n;
+  for (var i = 0; i < n; i++) {
+    for (var j = i; j < n; j++) {
+      var sum = 0.0;
+      for (var c = 0; c < d; c++) {
+        sum += scratch[i * d + c] * sensitivity[block + j * d + c];
+      }
+      covariance[here + i * n + j] += sum;
+      if (i != j) covariance[here + j * n + i] += sum;
     }
   }
 }
