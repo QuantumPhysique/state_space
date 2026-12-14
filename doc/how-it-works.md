@@ -111,7 +111,13 @@ state, but the transition is not.
 unrolled and the state in local doubles. It is a little over three times faster
 than the generic engine on a forward pass. The reference tests validate the
 generic engine, and `fast_path_equivalence_test.dart` checks that the two agree
-to 1e-12.
+to 1e-12. A model with `noiseScales` always takes the generic engine.
+
+**A step that crosses the end of a `NoiseScale` span is predicted in pieces**,
+one on each side, each with its own factor. Every component's transition
+composes, `A(s + t) = A(t) A(s)`, which `checkComponent` checks, so the pieces
+end where one step would, and the smoother needs only the whole step's
+transition.
 
 ## The smoother
 

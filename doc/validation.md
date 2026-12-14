@@ -15,6 +15,18 @@ package, a dev dependency used only here.
 The smoothed mean and the log likelihood agree to 1e-9, and the posterior variance
 to 1e-9 absolute, at observation times and at grid points between them.
 
+With `noiseScales` the kernel is written out from its integral,
+
+```text
+k(s, t) = sigma^2 integral_0^min(s, t) f(u) (s - u) (t - u) du
+```
+
+with `f` the factor at time `u`, over three spans: one ending between readings,
+one starting on a reading, and one starting past the last reading and never
+ending. The smoothed mean and variance at the readings and between them, a
+forecast across the last span's start, and the restricted likelihood agree to
+1e-9, the variances relative to their size.
+
 ## The seasonal component equals its own closed-form kernel
 
 The rotation is orthogonal and its driving noise isotropic, so `A(t−u) Q A(t'−u)'`

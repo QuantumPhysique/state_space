@@ -200,6 +200,7 @@ void main() {
         ],
         measurementVariance: 0.5,
         initialization: ApproximateDiffuse(),
+        noiseScales: [NoiseScale(component: 0, from: 3, to: 9, factor: 4)],
       );
       expect(build(), build());
       expect(build().hashCode, build().hashCode);

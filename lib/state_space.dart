@@ -60,6 +60,7 @@ export 'src/fit/penalty.dart';
 export 'src/fit/prior.dart';
 export 'src/initialization.dart';
 export 'src/model.dart';
+export 'src/noise_scale.dart';
 export 'src/observation.dart';
 export 'src/parameter_spec.dart';
 export 'src/result.dart'

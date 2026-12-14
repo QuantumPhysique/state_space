@@ -8,6 +8,8 @@ import 'package:state_space/src/engine/timeline.dart';
 import 'package:state_space/state_space.dart';
 import 'package:test/test.dart';
 
+import 'support/dense_reference.dart';
+
 /// The Gaussian process the state-space model of a [LocalLinearTrend] implies.
 ///
 /// Two pieces. The diffuse prior on the initial state contributes
@@ -211,6 +213,35 @@ _restrictedLikelihood(
     spread: inverse,
   );
 }
+
+/// The spline kernel with its driving noise multiplied by each span's factor
+/// inside the span, from its integral
+///
+/// ```text
+/// k(s, t) = sigma^2 integral_0^min(s, t) f(u) (s - u) (t - u) du
+/// ```
+///
+/// with time measured from [origin], where the prior is stated.
+Kernel _scaledSplineKernel(
+  double processVariance,
+  List<NoiseScale> spans,
+  double origin,
+) => (s, t) {
+  double between(double a, double b) {
+    double antiderivative(double u) =>
+        s * t * u - (s + t) * u * u / 2 + u * u * u / 3;
+    return antiderivative(b) - antiderivative(a);
+  }
+
+  final m = math.min(s, t);
+  var total = between(0, m);
+  for (final span in spans) {
+    final a = math.max(span.from - origin, 0.0);
+    final b = math.min(span.to - origin, m);
+    if (b > a) total += (span.factor - 1) * between(a, b);
+  }
+  return processVariance * total;
+};
 
 List<Observation> _irregularSeries(int n, {int seed = 7}) {
   final random = math.Random(seed);
@@ -463,6 +494,88 @@ void main() {
       for (var i = 0; i < data.length; i++) {
         expect(fast.mean[i], closeTo(slow.mean[i], 1e-6));
       }
+    });
+  });
+
+  group('and with the process noise scaled over spans', () {
+    // One span ends between readings, one starts on a reading, and one starts
+    // past the last and never ends: three ways for a step to be split.
+    const processVariance = 3e-4;
+    const measurementVariance = 0.04;
+    final data = _irregularSeries(80);
+    final last = data.last.time;
+    final spans = [
+      NoiseScale(component: 0, from: 20.5, to: 41.3, factor: 9),
+      NoiseScale(
+        component: 0,
+        from: data[50].time,
+        to: data[60].time + 0.7,
+        factor: 0.25,
+      ),
+      NoiseScale(component: 0, from: last + 5, to: double.infinity, factor: 4),
+    ];
+    final model = StructuralModel(
+      [LocalLinearTrend(processVariance: processVariance)],
+      measurementVariance: measurementVariance,
+      noiseScales: spans,
+    );
+    final kernel = _scaledSplineKernel(processVariance, spans, data.first.time);
+
+    void expectDense(SmoothingResult fast, List<double> queries) {
+      final dense = denseExactPosterior(
+        data,
+        queries,
+        kernel,
+        trendBasis(),
+        measurementVariance: measurementVariance,
+      );
+      for (var i = 0; i < queries.length; i++) {
+        expect(
+          fast.mean[i],
+          closeTo(dense.mean[i], 1e-9),
+          reason: 'mean at ${queries[i]}',
+        );
+        expect(
+          fast.variance[i],
+          closeTo(dense.variance[i], 1e-9 * math.max(1, dense.variance[i])),
+          reason: 'variance at ${queries[i]}',
+        );
+      }
+    }
+
+    test('smoothed mean and variance at the readings and between them', () {
+      expectDense(model.smooth(data), [for (final o in data) o.time]);
+      final grid = [20.5, 30.0, 41.3, last + 3];
+      expectDense(model.smooth(data, grid: grid), grid);
+    });
+
+    test('a forecast across the start of a span that never ends', () {
+      final horizon = [last + 3, last + 12, last + 40];
+      final ahead = model.forecast(data, horizon);
+      final dense = denseExactPosterior(
+        data,
+        horizon,
+        kernel,
+        trendBasis(),
+        measurementVariance: measurementVariance,
+      );
+      for (var i = 0; i < horizon.length; i++) {
+        expect(ahead.mean[i], closeTo(dense.mean[i], 1e-9));
+        expect(
+          ahead.variance[i],
+          closeTo(dense.variance[i], 1e-9 * dense.variance[i]),
+        );
+      }
+    });
+
+    test('restricted log likelihood', () {
+      final dense = restrictedLikelihood(
+        data,
+        kernel,
+        trendBasis(),
+        measurementVariance: measurementVariance,
+      );
+      expect(model.logLikelihood(data), closeTo(dense.logLikelihood, 1e-9));
     });
   });
 }

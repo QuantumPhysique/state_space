@@ -16,6 +16,7 @@ import 'engine/scale.dart';
 import 'engine/timeline.dart';
 import 'exceptions.dart';
 import 'initialization.dart';
+import 'noise_scale.dart';
 import 'observation.dart';
 import 'parameter_spec.dart';
 import 'result.dart';
@@ -41,11 +42,17 @@ final class StructuralModel {
   /// must have [Component.parameterCount] entries and its
   /// [Component.diffuseStates] [Component.stateDim] entries; both are checked
   /// here.
+  ///
+  /// [noiseScales] multiply a component's process noise over spans of time.
+  /// Each must name a component the model has, and two spans of one component
+  /// must not overlap; they may meet.
   StructuralModel(
     List<Component> components, {
     this.measurementVariance = 1.0,
     this.initialization = const ExactDiffuse(),
-  }) : components = List.unmodifiable(components) {
+    List<NoiseScale> noiseScales = const [],
+  }) : components = List.unmodifiable(components),
+       noiseScales = List.unmodifiable(_sorted(noiseScales)) {
     if (components.isEmpty) {
       throw ArgumentError.value(
         components,
@@ -73,7 +80,36 @@ final class StructuralModel {
         );
       }
     }
+    for (var i = 0; i < this.noiseScales.length; i++) {
+      final scale = this.noiseScales[i];
+      if (scale.component >= components.length) {
+        throw ArgumentError.value(
+          scale,
+          'noiseScales',
+          'names component ${scale.component}, but the model has '
+              '${components.length}',
+        );
+      }
+      if (i == 0) continue;
+      final previous = this.noiseScales[i - 1];
+      if (previous.component == scale.component && scale.from < previous.to) {
+        throw ArgumentError.value(
+          noiseScales,
+          'noiseScales',
+          '$previous and $scale overlap',
+        );
+      }
+    }
   }
+
+  /// By component, then by start, so that equal sets of spans make equal
+  /// models and overlapping spans sit next to each other.
+  static List<NoiseScale> _sorted(List<NoiseScale> scales) => [...scales]
+    ..sort(
+      (a, b) => a.component != b.component
+          ? a.component.compareTo(b.component)
+          : a.from.compareTo(b.from),
+    );
 
   /// A single [LocalLinearTrend]: a smooth curve whose slope wanders. The
   /// default choice for a trend through noisy readings.
@@ -117,6 +153,14 @@ final class StructuralModel {
   /// Variance of the measurement noise for an observation of unit
   /// [Observation.relativeVariance].
   final double measurementVariance;
+
+  /// Factors on the components' process noise over spans of time, sorted by
+  /// component and then by start. Empty by default.
+  ///
+  /// [smooth], [forecast], [logLikelihood], [diagnose] and `fit` all see
+  /// them, and the result stays exact: every step that crosses the end of a
+  /// span is predicted in pieces, one on each side.
+  final List<NoiseScale> noiseScales;
 
   /// How the prior on the first step's state is specified.
   ///
@@ -189,6 +233,7 @@ final class StructuralModel {
       rebuilt,
       measurementVariance: measurementVariance,
       initialization: initialization,
+      noiseScales: noiseScales,
     );
   }
 
@@ -197,6 +242,7 @@ final class StructuralModel {
     components,
     measurementVariance: variance,
     initialization: initialization,
+    noiseScales: noiseScales,
   );
 
   /// A copy whose ratios of every variance to the measurement variance are
@@ -285,6 +331,7 @@ final class StructuralModel {
       Timeline.merge(observations, null),
       measurementVariance: measurementVariance,
       initialization: initialization,
+      noiseScales: noiseScales,
       keepResiduals: true,
     );
     return InnovationDiagnostics(
@@ -385,6 +432,7 @@ final class StructuralModel {
       components,
       measurementVariance: measurementVariance,
       initialization: initialization,
+      noiseScales: noiseScales,
     );
     final result = filter.run(timeline);
     final times = Float64List.fromList(horizon);
@@ -439,6 +487,7 @@ final class StructuralModel {
         timeline,
         measurementVariance: measurementVariance,
         initialization: initialization,
+        noiseScales: noiseScales,
         keepHistory: keepHistory,
       );
 
@@ -620,11 +669,15 @@ final class StructuralModel {
     if (other is! StructuralModel ||
         other.measurementVariance != measurementVariance ||
         other.initialization != initialization ||
-        other.components.length != components.length) {
+        other.components.length != components.length ||
+        other.noiseScales.length != noiseScales.length) {
       return false;
     }
     for (var i = 0; i < components.length; i++) {
       if (other.components[i] != components[i]) return false;
+    }
+    for (var i = 0; i < noiseScales.length; i++) {
+      if (other.noiseScales[i] != noiseScales[i]) return false;
     }
     return true;
   }
@@ -634,10 +687,13 @@ final class StructuralModel {
     measurementVariance,
     initialization,
     Object.hashAll(components),
+    Object.hashAll(noiseScales),
   );
 
   @override
-  String toString() =>
-      'StructuralModel($components, measurementVariance: '
-      '$measurementVariance)';
+  String toString() => noiseScales.isEmpty
+      ? 'StructuralModel($components, measurementVariance: '
+            '$measurementVariance)'
+      : 'StructuralModel($components, measurementVariance: '
+            '$measurementVariance, noiseScales: $noiseScales)';
 }

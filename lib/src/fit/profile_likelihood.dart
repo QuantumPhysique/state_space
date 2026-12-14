@@ -246,6 +246,7 @@ class ProfileLikelihood {
       _timeline,
       measurementVariance: scale,
       initialization: _cachedModel.initialization,
+      noiseScales: _cachedModel.noiseScales,
     );
     _cachedArgument = Float64List.fromList(argument);
     _evaluations++;

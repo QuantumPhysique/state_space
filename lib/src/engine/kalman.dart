@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../component.dart';
 import '../exceptions.dart';
 import '../initialization.dart';
+import '../noise_scale.dart';
 import 'cholesky.dart';
 import 'layout.dart';
 import 'matrix_block.dart';
@@ -213,8 +214,10 @@ class KalmanFilter {
     this.components, {
     required this.measurementVariance,
     required this.initialization,
+    List<NoiseScale> noiseScales = const [],
     int? burnIn,
-  }) : _offsets = blockOffsets(components),
+  }) : _scaled = noiseScales.isNotEmpty,
+       _offsets = blockOffsets(components),
        _diffuseStates = diffuseStateIndices(components),
        stateDim = components.fold(0, (n, c) => n + c.stateDim),
        diffuseDim = initialization is ExactDiffuse
@@ -250,6 +253,24 @@ class KalmanFilter {
       _qBlocks.add(MatrixBlock(_q, start * n + start, n, dim, dim));
       _hSlices.add(Float64List.sublistView(_h, start, start + dim));
     }
+
+    _factors = Float64List(components.length)
+      ..fillRange(0, components.length, 1);
+    final edges = <double>{};
+    for (var b = 0; b < components.length; b++) {
+      final own = [
+        for (final scale in noiseScales)
+          if (scale.component == b) scale,
+      ]..sort((x, y) => x.from.compareTo(y.from));
+      _spanFrom.add(Float64List.fromList([for (final s in own) s.from]));
+      _spanTo.add(Float64List.fromList([for (final s in own) s.to]));
+      _spanFactor.add(Float64List.fromList([for (final s in own) s.factor]));
+      for (final scale in own) {
+        if (scale.from.isFinite) edges.add(scale.from);
+        if (scale.to.isFinite) edges.add(scale.to);
+      }
+    }
+    _edges = Float64List.fromList(edges.toList()..sort());
   }
 
   /// The model's components, in state order.
@@ -285,6 +306,22 @@ class KalmanFilter {
   final List<MatrixBlock> _aBlocks = [];
   final List<MatrixBlock> _qBlocks = [];
   final List<Float64List> _hSlices = [];
+
+  /// Whether any component's process noise is scaled somewhere.
+  final bool _scaled;
+
+  /// Each component's noise spans, ascending and not overlapping: starts,
+  /// ends and factors.
+  final List<Float64List> _spanFrom = [];
+  final List<Float64List> _spanTo = [];
+  final List<Float64List> _spanFactor = [];
+
+  /// The finite ends of every span, ascending and distinct: where a step is
+  /// split.
+  late final Float64List _edges;
+
+  /// Each component's factor over the piece of a step being predicted.
+  late final Float64List _factors;
 
   late final Float64List _x;
   late final Float64List _p;
@@ -357,7 +394,7 @@ class KalmanFilter {
         _xPred.setAll(0, _x);
         if (d > 0) _xbPred.setAll(0, _xb);
       } else {
-        _predict(timeline.gaps[t]);
+        _advance(timeline.times[t - 1], timeline.times[t]);
       }
 
       if (keepHistory) {
@@ -465,7 +502,7 @@ class KalmanFilter {
 
     var previous = from;
     for (var k = 0; k < horizon.length; k++) {
-      _predict(horizon[k] - previous);
+      _advance(previous, horizon[k]);
       _x.setAll(0, _xPred);
       _p.setAll(0, _pPred);
       if (d > 0) _xb.setAll(0, _xbPred);
@@ -604,7 +641,63 @@ class KalmanFilter {
     _diffuseRhs.fillRange(0, d, 0);
   }
 
-  /// `x- = A x`, `P- = A P A' + Q`, exploiting the block-diagonal structure of
+  /// Predicts from time [from] to time [to], in pieces split at the ends of
+  /// the noise spans in between, each with the factors that hold over it.
+  ///
+  /// Every component's transition composes, `A(s + t) = A(t) A(s)`, so the
+  /// pieces carry the state exactly where one step would, and the backward
+  /// pass needs only the whole step's transition.
+  void _advance(double from, double to) {
+    if (!_scaled) {
+      _predict(to - from);
+      return;
+    }
+    final edges = _edges;
+    var lo = 0, hi = edges.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (edges[mid] <= from) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    var start = from;
+    for (var e = lo; e < edges.length && edges[e] < to; e++) {
+      _scaleOver(start, edges[e]);
+      _predict(edges[e] - start);
+      _x.setAll(0, _xPred);
+      _p.setAll(0, _pPred);
+      if (diffuseDim > 0) _xb.setAll(0, _xbPred);
+      start = edges[e];
+    }
+    _scaleOver(start, to);
+    _predict(to - start);
+  }
+
+  /// Sets each component's factor for a piece from [start] to [end] that no
+  /// span end falls inside.
+  void _scaleOver(double start, double end) {
+    for (var b = 0; b < components.length; b++) {
+      final from = _spanFrom[b];
+      // Spans do not overlap, so only the last one starting by [start] can
+      // hold the piece.
+      var lo = 0, hi = from.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (from[mid] <= start) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      _factors[b] = lo > 0 && end <= _spanTo[b][lo - 1]
+          ? _spanFactor[b][lo - 1]
+          : 1.0;
+    }
+  }
+
+  /// `x- = A x`, `P- = A P A' + f Q`, exploiting the block-diagonal structure of
   /// `A` and `Q`.
   ///
   /// The covariance is dense (the gain is a rank-one update across every
@@ -615,7 +708,7 @@ class KalmanFilter {
     // Locals, because every read of a `late final` field is checked, and at
     // these sizes that costs about a third of the multiply itself.
     final x = _x, p = _p, xPred = _xPred, pPred = _pPred;
-    final a = _a, q = _q, work = _work;
+    final a = _a, q = _q, work = _work, factors = _factors;
     final d = diffuseDim;
 
     if (dt == 0) {
@@ -703,9 +796,11 @@ class KalmanFilter {
     for (var b = 0; b < components.length; b++) {
       final start = _offsets[b];
       final dim = components[b].stateDim;
+      final factor = factors[b];
       for (var i = 0; i < dim; i++) {
         for (var j = 0; j < dim; j++) {
-          pPred[(start + i) * n + start + j] += q[(start + i) * n + start + j];
+          pPred[(start + i) * n + start + j] +=
+              factor * q[(start + i) * n + start + j];
         }
       }
     }

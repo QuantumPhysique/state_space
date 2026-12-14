@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../component.dart';
 import '../exceptions.dart';
 import '../initialization.dart';
+import '../noise_scale.dart';
 import 'cholesky.dart';
 import 'kalman.dart';
 import 'matrix_block.dart';
@@ -22,11 +23,14 @@ FilterResult forwardPass(
   Timeline timeline, {
   required double measurementVariance,
   required Initialization initialization,
+  List<NoiseScale> noiseScales = const [],
   int? burnIn,
   bool keepHistory = false,
   bool keepResiduals = false,
 }) {
-  if (burnIn == null && FastPath2x2.handles(components, initialization)) {
+  if (burnIn == null &&
+      noiseScales.isEmpty &&
+      FastPath2x2.handles(components, initialization)) {
     return FastPath2x2(
       components.single,
       measurementVariance: measurementVariance,
@@ -37,6 +41,7 @@ FilterResult forwardPass(
     components,
     measurementVariance: measurementVariance,
     initialization: initialization,
+    noiseScales: noiseScales,
     burnIn: burnIn,
   ).run(timeline, keepHistory: keepHistory, keepResiduals: keepResiduals);
 }
