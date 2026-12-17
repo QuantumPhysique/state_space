@@ -123,7 +123,8 @@ to 1e-12. A model with `noiseScales` always takes the generic engine.
 one on each side, each with its own factor. Every component's transition
 composes, `A(s + t) = A(t) A(s)`, which `checkComponent` checks, so the pieces
 end where one step would, and the smoother needs only the whole step's
-transition.
+transition. A span that starts before the first step moves the prior to its
+start, from where it is predicted to the first step in the same pieces.
 
 ## The smoother
 

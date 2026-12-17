@@ -168,6 +168,8 @@ the reference's own jitter, which the reduced path never incurs.
   two-state model and the precision-weighted mean for the one-state model, and
   the tests check that the agreement improves as `1/kappa` with the width of
   the diffuse prior.
+* A `NoiseScale` of factor `c` on a Matérn, from long before the first reading
+  on, gives the likelihood of the Matérn with `c` times its variance, to 1e-9.
 * Shifting all times by a constant changes nothing.
 * Scaling every variance by `c` scales the posterior variance by `c` and leaves
   the posterior mean alone. The profile likelihood depends on this.

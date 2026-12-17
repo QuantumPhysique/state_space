@@ -274,7 +274,7 @@ class KalmanFilter {
       _spanTo.add(Float64List.fromList([for (final s in own) s.to]));
       _spanFactor.add(Float64List.fromList([for (final s in own) s.factor]));
       for (final scale in own) {
-        if (scale.from.isFinite) edges.add(scale.from);
+        edges.add(scale.from);
         if (scale.to.isFinite) edges.add(scale.to);
       }
     }
@@ -324,8 +324,9 @@ class KalmanFilter {
   final List<Float64List> _spanTo = [];
   final List<Float64List> _spanFactor = [];
 
-  /// The finite ends of every span, ascending and distinct: where a step is
-  /// split.
+  /// The start and the finite end of every span, ascending and distinct:
+  /// where a step is split, and the first of them where the prior is stated
+  /// if it comes before the first step.
   late final Float64List _edges;
 
   /// Each component's factor over the piece of a step being predicted.
@@ -418,9 +419,11 @@ class KalmanFilter {
     var sumWeighted = 0.0;
 
     for (var t = 0; t < steps; t++) {
-      if (t == 0) {
-        // The prior is stated at the first step's time, so there is nothing
-        // to propagate through yet.
+      if (t == 0 && _edges.isNotEmpty && _edges[0] < timeline.times[0]) {
+        // A span that starts earlier must shape the prior here, so the prior
+        // is stated at its start instead.
+        _advance(_edges[0], timeline.times[0]);
+      } else if (t == 0) {
         _pPred.setAll(0, _p);
         _xPred.setAll(0, _x);
         if (d > 0) _xbPred.setAll(0, _xb);

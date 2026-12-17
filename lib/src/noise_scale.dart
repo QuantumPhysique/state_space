@@ -19,7 +19,7 @@ final class NoiseScale {
   /// Multiplies the process noise of the model's component at position
   /// [component] by [factor] from [from] to [to].
   ///
-  /// [from] must be before [to]; either may be infinite, and a span with
+  /// [from] must be finite and before [to]; a span with
   /// `to: double.infinity` reaches into every forecast. [factor] must be
   /// finite and positive. Throws [ArgumentError] otherwise.
   NoiseScale({
@@ -30,6 +30,9 @@ final class NoiseScale {
   }) {
     if (component < 0) {
       throw ArgumentError.value(component, 'component', 'must not be negative');
+    }
+    if (!from.isFinite) {
+      throw ArgumentError.value(from, 'from', 'must be finite');
     }
     if (!(from < to)) {
       throw ArgumentError('from ($from) must be before to ($to)');

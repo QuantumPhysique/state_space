@@ -95,6 +95,31 @@ void main() {
         expect(result.variance[i], closeTo(1 / weight, 1e-8));
       }
     });
+
+    test('noise scaled since long before the data scales the variance', () {
+      // A Matérn forgets within a few length scales, so four times its noise
+      // since long before the first reading is four times its variance.
+      final data = _series();
+      double logLikelihood(double variance, List<NoiseScale> noiseScales) =>
+          StructuralModel(
+            [
+              LocalLinearTrend(processVariance: 1e-4),
+              Matern.threeHalves(variance: variance, lengthScale: 4),
+            ],
+            measurementVariance: 0.25,
+            noiseScales: noiseScales,
+          ).logLikelihood(data);
+      final always = NoiseScale(
+        component: 1,
+        from: data.first.time - 1000,
+        to: double.infinity,
+        factor: 4,
+      );
+      expect(
+        logLikelihood(0.1, [always]),
+        closeTo(logLikelihood(0.4, const []), 1e-9),
+      );
+    });
   });
 
   group(
