@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 
 - `StructuralModel` takes `noiseScales`: each `NoiseScale` multiplies one
   component's process noise by a factor over a span of time. `smooth`,
