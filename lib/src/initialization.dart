@@ -30,8 +30,9 @@ sealed class Initialization {
 /// sizeable fraction of the noise with a band of zero width. No choice of
 /// [variance] fixes that; [ExactDiffuse] does not have the problem.
 ///
-/// The prior sits at the first step of the timeline, so output grid points
-/// before the first observation move it and change the answer slightly.
+/// The prior sits at the first step of the timeline, or at the start of an
+/// earlier `NoiseScale` span, so output grid points before the first
+/// observation move it and change the answer slightly.
 ///
 /// The prior is a multiple of the measurement variance so that scaling every
 /// variance in the model scales it too, which keeps the profile likelihood

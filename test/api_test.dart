@@ -152,6 +152,9 @@ void main() {
 
     test('hand out read-only arrays', () {
       expect(() => posterior.mean[0] = 0, throwsUnsupportedError);
+      final known = model.filter(data);
+      expect(() => known.mean[0] = 0, throwsUnsupportedError);
+      expect(() => known.trendSlope![0] = 0, throwsUnsupportedError);
       expect(() => posterior.variance[0] = 0, throwsUnsupportedError);
       expect(() => posterior.componentMean(0)[0] = 0, throwsUnsupportedError);
       expect(() => posterior.trendSlope![0] = 0, throwsUnsupportedError);
@@ -200,6 +203,7 @@ void main() {
         ],
         measurementVariance: 0.5,
         initialization: ApproximateDiffuse(),
+        noiseScales: [NoiseScale(component: 0, from: 3, to: 9, factor: 4)],
       );
       expect(build(), build());
       expect(build().hashCode, build().hashCode);

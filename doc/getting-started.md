@@ -172,6 +172,24 @@ If the first horizon time equals the last observation time, the forecast there
 is the filtered state: conditioned on everything up to and including that
 reading. Use it for a value that should not change once it has been shown.
 
+## What was known at the time
+
+`smooth` conditions every estimate on all the readings, so the slope at day 10
+moves when day 20 arrives. `filter` reports each estimate as it stood at its
+time, given only the readings up to it: for a backtest, or for a rule that acts
+on the estimate of its day.
+
+```dart
+final known = fitted.model.filter(data);
+known.trendSlope![10];   // the slope as it was known at the eleventh reading
+```
+
+It has the members of `smooth`'s result, takes the same `grid` and `signal`,
+and between two readings reports the forecast from the readings before. Under
+the default `ExactDiffuse`, a time before the readings determine the model's
+flat directions has a NaN mean and an infinite variance: one reading fixes a
+`LocalLinearTrend`'s level but not its slope.
+
 ## Readings you trust differently
 
 `relativeVariance` scales one observation's noise against the model's noise

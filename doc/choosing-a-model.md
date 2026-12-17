@@ -239,6 +239,32 @@ final curve = fitted.model.smooth(data, grid: everyDay, signal: {0, 1});
   a damped trend shows low; see
   [`DampedLinearTrend`](https://github.com/QuantumPhysique/state_space/blob/main/doc/components.md#dampedlineartrend).
 
+## A component that moves more at known times
+
+A `NoiseScale` multiplies one component's process-noise variance by a factor
+over a span of time. A trend can then follow a change whose start is known, a
+new treatment say, and stay stiff elsewhere, in one model with one curve
+rather than two curves that jump where they meet:
+
+```dart
+final model = StructuralModel(
+  [
+    LocalLinearTrend(processVariance: 1e-4),
+    Matern.oneHalf(variance: 0.01, lengthScale: 1),
+  ],
+  noiseScales: [NoiseScale(component: 0, from: 120, to: 150, factor: 4)],
+);
+```
+
+The factor sets how far the component may wander inside the span, twice as
+far here, since 4 on a variance is 2 on a standard deviation; where it goes,
+the readings decide. `smooth`, `filter`, `forecast`, `logLikelihood`,
+`diagnose` and `fit` all see the spans, and stay exact. A span needs a finite
+`from`, which may lie before the first reading; one with
+`to: double.infinity` reaches into every forecast. Two spans of one component
+must not overlap. `fit` estimates the parameters with the spans in place, not
+the spans themselves.
+
 ## When to stop
 
 Stop when adding a component no longer reduces the fitted noise level, the

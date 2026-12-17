@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../component.dart';
 import '../exceptions.dart';
 import '../initialization.dart';
+import '../noise_scale.dart';
 import 'cholesky.dart';
 import 'layout.dart';
 import 'matrix_block.dart';
@@ -42,6 +43,7 @@ class FilterResult {
     this.predictedSensitivity,
     this.residualTimes,
     this.standardisedResiduals,
+    this.undetermined,
   });
 
   /// States in the model.
@@ -124,7 +126,8 @@ class FilterResult {
   /// is the right combination after the backward pass, and at the last step,
   /// and a mixture of two conditionings anywhere else. A genuine filtered
   /// state under a flat prior needs the estimate rebuilt from the data up to
-  /// that step, which nothing in this package currently asks for.
+  /// that step, which [KalmanFilter.run] does when asked to condition on the
+  /// past.
   final Float64List? stateSensitivity;
 
   /// The same, before each step's update.
@@ -138,6 +141,12 @@ class FilterResult {
   /// [recursiveResiduals] for what they are under a flat prior, which is not
   /// quite the obvious thing.
   final Float64List? standardisedResiduals;
+
+  /// One flag per step, set at each output step whose observations so far do
+  /// not yet determine the flat directions. Populated only by a pass asked to
+  /// condition on the past with flat directions to fold in; the moments kept
+  /// at a flagged step are those given the flat directions at zero.
+  final Uint8List? undetermined;
 
   /// Whether anything is left to estimate a noise level from.
   ///
@@ -213,8 +222,10 @@ class KalmanFilter {
     this.components, {
     required this.measurementVariance,
     required this.initialization,
+    List<NoiseScale> noiseScales = const [],
     int? burnIn,
-  }) : _offsets = blockOffsets(components),
+  }) : _scaled = noiseScales.isNotEmpty,
+       _offsets = blockOffsets(components),
        _diffuseStates = diffuseStateIndices(components),
        stateDim = components.fold(0, (n, c) => n + c.stateDim),
        diffuseDim = initialization is ExactDiffuse
@@ -250,6 +261,24 @@ class KalmanFilter {
       _qBlocks.add(MatrixBlock(_q, start * n + start, n, dim, dim));
       _hSlices.add(Float64List.sublistView(_h, start, start + dim));
     }
+
+    _factors = Float64List(components.length)
+      ..fillRange(0, components.length, 1);
+    final edges = <double>{};
+    for (var b = 0; b < components.length; b++) {
+      final own = [
+        for (final scale in noiseScales)
+          if (scale.component == b) scale,
+      ]..sort((x, y) => x.from.compareTo(y.from));
+      _spanFrom.add(Float64List.fromList([for (final s in own) s.from]));
+      _spanTo.add(Float64List.fromList([for (final s in own) s.to]));
+      _spanFactor.add(Float64List.fromList([for (final s in own) s.factor]));
+      for (final scale in own) {
+        edges.add(scale.from);
+        if (scale.to.isFinite) edges.add(scale.to);
+      }
+    }
+    _edges = Float64List.fromList(edges.toList()..sort());
   }
 
   /// The model's components, in state order.
@@ -286,6 +315,23 @@ class KalmanFilter {
   final List<MatrixBlock> _qBlocks = [];
   final List<Float64List> _hSlices = [];
 
+  /// Whether any component's process noise is scaled somewhere.
+  final bool _scaled;
+
+  /// Each component's noise spans, ascending and not overlapping: starts,
+  /// ends and factors.
+  final List<Float64List> _spanFrom = [];
+  final List<Float64List> _spanTo = [];
+  final List<Float64List> _spanFactor = [];
+
+  /// The start and the finite end of every span, ascending and distinct:
+  /// where a step is split, and the first of them where the prior is stated
+  /// if it comes before the first step.
+  late final Float64List _edges;
+
+  /// Each component's factor over the piece of a step being predicted.
+  late final Float64List _factors;
+
   late final Float64List _x;
   late final Float64List _p;
   late final Float64List _xPred;
@@ -319,14 +365,37 @@ class KalmanFilter {
 
   /// Runs the forward pass. With [keepHistory] the filtered and predicted
   /// moments are retained for the RTS backward pass.
+  ///
+  /// With [conditionOnPast], which needs [keepHistory], the moments kept at
+  /// the timeline's output steps are instead those given the observations up
+  /// to each step alone: the flat directions, estimated from those
+  /// observations, are folded in there, and [FilterResult.undetermined] flags
+  /// the steps where they are not yet determined. Such a history is no input
+  /// for the backward pass.
   FilterResult run(
     Timeline timeline, {
     bool keepHistory = false,
     bool keepResiduals = false,
+    bool conditionOnPast = false,
   }) {
     final n = stateDim;
     final d = diffuseDim;
     final steps = timeline.length;
+    final fold = conditionOnPast && d > 0;
+    if (conditionOnPast && !keepHistory) {
+      throw ArgumentError('conditionOnPast needs keepHistory');
+    }
+    final outputs = timeline.outputIndices;
+    var nextOutput = 0;
+    final undetermined = fold ? Uint8List(steps) : null;
+    final past = fold
+        ? (
+            factor: Float64List(d * d),
+            estimate: Float64List(d),
+            spread: Float64List(d * d),
+            scratch: Float64List(n * d),
+          )
+        : null;
     final pieces = keepResiduals
         ? ResidualPieces(timeline.observationCount, d)
         : null;
@@ -350,14 +419,16 @@ class KalmanFilter {
     var sumWeighted = 0.0;
 
     for (var t = 0; t < steps; t++) {
-      if (t == 0) {
-        // The prior is stated at the first step's time, so there is nothing
-        // to propagate through yet.
+      if (t == 0 && _edges.isNotEmpty && _edges[0] < timeline.times[0]) {
+        // A span that starts earlier must shape the prior here, so the prior
+        // is stated at its start instead.
+        _advance(_edges[0], timeline.times[0]);
+      } else if (t == 0) {
         _pPred.setAll(0, _p);
         _xPred.setAll(0, _x);
         if (d > 0) _xbPred.setAll(0, _xb);
       } else {
-        _predict(timeline.gaps[t]);
+        _advance(timeline.times[t - 1], timeline.times[t]);
       }
 
       if (keepHistory) {
@@ -386,6 +457,39 @@ class KalmanFilter {
         stateMean!.setRange(t * n, (t + 1) * n, _x);
         filteredCov!.setRange(t * n * n, (t + 1) * n * n, _p);
         stateSensitivity?.setRange(t * n * d, (t + 1) * n * d, _xb);
+      }
+
+      if (fold) {
+        while (nextOutput < outputs.length && outputs[nextOutput] == t) {
+          nextOutput++;
+          final factor = past!.factor..setAll(0, _information);
+          if (!factorInformation(factor, d)) {
+            undetermined![t] = 1;
+            continue;
+          }
+          final estimate = past.estimate;
+          for (var c = 0; c < d; c++) {
+            estimate[c] = -_diffuseRhs[c];
+          }
+          choleskySolve(factor, d, estimate, 0);
+          final spread = past.spread..fillRange(0, d * d, 0);
+          for (var r = 0; r < d; r++) {
+            spread[r * d + r] = 1;
+            choleskySolve(factor, d, spread, r * d);
+          }
+          foldFlatDirections(
+            stateMean!,
+            filteredCov!,
+            _xb,
+            0,
+            t,
+            estimate,
+            spread,
+            past.scratch,
+            stateDim: n,
+            diffuseDim: d,
+          );
+        }
       }
     }
 
@@ -436,6 +540,7 @@ class KalmanFilter {
       predictedSensitivity: predictedSensitivity,
       residualTimes: residuals?.times,
       standardisedResiduals: residuals?.values,
+      undetermined: undetermined,
     );
   }
 
@@ -465,7 +570,7 @@ class KalmanFilter {
 
     var previous = from;
     for (var k = 0; k < horizon.length; k++) {
-      _predict(horizon[k] - previous);
+      _advance(previous, horizon[k]);
       _x.setAll(0, _xPred);
       _p.setAll(0, _pPred);
       if (d > 0) _xb.setAll(0, _xbPred);
@@ -604,7 +709,63 @@ class KalmanFilter {
     _diffuseRhs.fillRange(0, d, 0);
   }
 
-  /// `x- = A x`, `P- = A P A' + Q`, exploiting the block-diagonal structure of
+  /// Predicts from time [from] to time [to], in pieces split at the ends of
+  /// the noise spans in between, each with the factors that hold over it.
+  ///
+  /// Every component's transition composes, `A(s + t) = A(t) A(s)`, so the
+  /// pieces carry the state exactly where one step would, and the backward
+  /// pass needs only the whole step's transition.
+  void _advance(double from, double to) {
+    if (!_scaled) {
+      _predict(to - from);
+      return;
+    }
+    final edges = _edges;
+    var lo = 0, hi = edges.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (edges[mid] <= from) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    var start = from;
+    for (var e = lo; e < edges.length && edges[e] < to; e++) {
+      _scaleOver(start, edges[e]);
+      _predict(edges[e] - start);
+      _x.setAll(0, _xPred);
+      _p.setAll(0, _pPred);
+      if (diffuseDim > 0) _xb.setAll(0, _xbPred);
+      start = edges[e];
+    }
+    _scaleOver(start, to);
+    _predict(to - start);
+  }
+
+  /// Sets each component's factor for a piece from [start] to [end] that no
+  /// span end falls inside.
+  void _scaleOver(double start, double end) {
+    for (var b = 0; b < components.length; b++) {
+      final from = _spanFrom[b];
+      // Spans do not overlap, so only the last one starting by [start] can
+      // hold the piece.
+      var lo = 0, hi = from.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (from[mid] <= start) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      _factors[b] = lo > 0 && end <= _spanTo[b][lo - 1]
+          ? _spanFactor[b][lo - 1]
+          : 1.0;
+    }
+  }
+
+  /// `x- = A x`, `P- = A P A' + f Q`, exploiting the block-diagonal structure of
   /// `A` and `Q`.
   ///
   /// The covariance is dense (the gain is a rank-one update across every
@@ -615,7 +776,7 @@ class KalmanFilter {
     // Locals, because every read of a `late final` field is checked, and at
     // these sizes that costs about a third of the multiply itself.
     final x = _x, p = _p, xPred = _xPred, pPred = _pPred;
-    final a = _a, q = _q, work = _work;
+    final a = _a, q = _q, work = _work, factors = _factors;
     final d = diffuseDim;
 
     if (dt == 0) {
@@ -703,9 +864,11 @@ class KalmanFilter {
     for (var b = 0; b < components.length; b++) {
       final start = _offsets[b];
       final dim = components[b].stateDim;
+      final factor = factors[b];
       for (var i = 0; i < dim; i++) {
         for (var j = 0; j < dim; j++) {
-          pPred[(start + i) * n + start + j] += q[(start + i) * n + start + j];
+          pPred[(start + i) * n + start + j] +=
+              factor * q[(start + i) * n + start + j];
         }
       }
     }
@@ -814,6 +977,62 @@ class KalmanFilter {
       for (var c = 0; c < d; c++) {
         information[r * d + c] += weighted * vb[c];
       }
+    }
+  }
+}
+
+/// Adds what the flat directions contribute to the moments of [step], given
+/// their [estimate] and its covariance [spread] (`d x d`):
+///
+/// ```text
+/// E[x]   = xa + Xb dhat
+/// Var[x] = P + Xb S Xb'
+/// ```
+///
+/// [sensitivity] holds `Xb` from [sensitivityStep] on, `stateDim x diffuseDim`
+/// per step; [scratch] is `stateDim x diffuseDim` of workspace.
+void foldFlatDirections(
+  Float64List mean,
+  Float64List covariance,
+  Float64List sensitivity,
+  int sensitivityStep,
+  int step,
+  Float64List estimate,
+  Float64List spread,
+  Float64List scratch, {
+  required int stateDim,
+  required int diffuseDim,
+}) {
+  final n = stateDim;
+  final d = diffuseDim;
+  final block = sensitivityStep * n * d;
+
+  for (var i = 0; i < n; i++) {
+    var shift = 0.0;
+    for (var c = 0; c < d; c++) {
+      shift += sensitivity[block + i * d + c] * estimate[c];
+    }
+    mean[step * n + i] += shift;
+  }
+
+  for (var i = 0; i < n; i++) {
+    for (var c = 0; c < d; c++) {
+      var sum = 0.0;
+      for (var e = 0; e < d; e++) {
+        sum += sensitivity[block + i * d + e] * spread[e * d + c];
+      }
+      scratch[i * d + c] = sum;
+    }
+  }
+  final here = step * n * n;
+  for (var i = 0; i < n; i++) {
+    for (var j = i; j < n; j++) {
+      var sum = 0.0;
+      for (var c = 0; c < d; c++) {
+        sum += scratch[i * d + c] * sensitivity[block + j * d + c];
+      }
+      covariance[here + i * n + j] += sum;
+      if (i != j) covariance[here + j * n + i] += sum;
     }
   }
 }

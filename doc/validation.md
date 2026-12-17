@@ -15,6 +15,27 @@ package, a dev dependency used only here.
 The smoothed mean and the log likelihood agree to 1e-9, and the posterior variance
 to 1e-9 absolute, at observation times and at grid points between them.
 
+With `noiseScales` the kernel is written out from its integral,
+
+```text
+k(s, t) = sigma^2 integral_0^min(s, t) f(u) (s - u) (t - u) du
+```
+
+with `f` the factor at time `u`, over three spans: one ending between readings,
+one starting on a reading, and one starting past the last reading and never
+ending. The smoothed mean and variance at the readings and between them, a
+forecast across the last span's start, and the restricted likelihood agree to
+1e-9, the variances relative to their size.
+
+## Filtering equals smoothing the readings so far
+
+At the last reading there is nothing later to smooth against.
+`test/forecast_test.dart` checks that `filter` at each reading of a trend plus
+a Matérn equals the last entry of `smooth` on the readings up to it, to 1e-9:
+the signal, its variance, the slope and the Matérn's share. At the first
+reading, which cannot fix the slope, it checks the NaN mean and infinite
+variance, and at a grid time between readings the forecast from those before.
+
 ## The seasonal component equals its own closed-form kernel
 
 The rotation is orthogonal and its driving noise isotropic, so `A(t−u) Q A(t'−u)'`
@@ -147,6 +168,8 @@ the reference's own jitter, which the reduced path never incurs.
   two-state model and the precision-weighted mean for the one-state model, and
   the tests check that the agreement improves as `1/kappa` with the width of
   the diffuse prior.
+* A `NoiseScale` of factor `c` on a Matérn, from long before the first reading
+  on, gives the likelihood of the Matérn with `c` times its variance, to 1e-9.
 * Shifting all times by a constant changes nothing.
 * Scaling every variance by `c` scales the posterior variance by `c` and leaves
   the posterior mean alone. The profile likelihood depends on this.

@@ -1,3 +1,13 @@
+## Unreleased
+
+- `StructuralModel` takes `noiseScales`: each `NoiseScale` multiplies one
+  component's process noise by a factor over a span of time. `smooth`,
+  `filter`, `forecast`, `logLikelihood`, `diagnose` and `fit` see the spans,
+  and every result stays exact.
+- `StructuralModel.filter`: the moments at each output time given the
+  observations up to it, as a `FilteringResult`. It and `SmoothingResult` share
+  their per-time members through `PosteriorMoments`.
+
 ## 0.3.0
 
 - `StructuralModel.smooth` and `StructuralModel.forecast` take `signal`: the

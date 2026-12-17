@@ -55,20 +55,23 @@ List<Observation> _data() {
 
 /// Every component type the package has, in one model, so that adding a
 /// closure or a non-transferable field to any of them fails here.
-StructuralModel _model() => StructuralModel([
-  LocalLinearTrend(processVariance: 1e-4),
-  TrigonometricSeasonal(period: 7, harmonics: 2, processVariance: 1e-4),
-  RegressionComponent([
-    IndicatorRegressor('holiday', [(from: 120, to: 134)]),
-    StepRegressor(
-      'dose',
-      Float64List.fromList([0, 90]),
-      Float64List.fromList([0, 1]),
-    ),
-  ]),
-  Matern.oneHalf(variance: 1e-2, lengthScale: 4),
-  StochasticCycle(period: 28, damping: 0.95, stationaryVariance: 1e-2),
-]);
+StructuralModel _model() => StructuralModel(
+  [
+    LocalLinearTrend(processVariance: 1e-4),
+    TrigonometricSeasonal(period: 7, harmonics: 2, processVariance: 1e-4),
+    RegressionComponent([
+      IndicatorRegressor('holiday', [(from: 120, to: 134)]),
+      StepRegressor(
+        'dose',
+        Float64List.fromList([0, 90]),
+        Float64List.fromList([0, 1]),
+      ),
+    ]),
+    Matern.oneHalf(variance: 1e-2, lengthScale: 4),
+    StochasticCycle(period: 28, damping: 0.95, stationaryVariance: 1e-2),
+  ],
+  noiseScales: [NoiseScale(component: 0, from: 90, to: 150, factor: 4)],
+);
 
 void main() {
   group('crossing an isolate boundary', () {
@@ -179,6 +182,9 @@ void main() {
 
       final forecast = await Isolate.run(() => model.forecast(data, horizon));
       expect(forecast.mean, model.forecast(data, horizon).mean);
+
+      final known = await Isolate.run(() => model.filter(data));
+      expect(known.mean, model.filter(data).mean);
 
       final diagnostics = await Isolate.run(() => model.diagnose(data));
       expect(diagnostics.residuals, model.diagnose(data).residuals);

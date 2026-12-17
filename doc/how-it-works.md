@@ -68,6 +68,12 @@ covariance work), and the flat directions are integrated out in closed form at
 the end of the pass. The smoother reuses the same gains and recombines by the
 law of total variance.
 
+`filter` needs the flat directions as the readings so far estimate them. The
+information `M` and its right-hand side grow one reading at a time, so at each
+output step it solves the system as it stands there and folds that estimate in
+the same way. Until the system is non-singular, the step is reported as
+undetermined.
+
 The integration leaves a `log|M|` term, which makes the result exactly the
 **restricted** likelihood. It is comparable across models only when the diffuse
 structure matches; see
@@ -111,7 +117,14 @@ state, but the transition is not.
 unrolled and the state in local doubles. It is a little over three times faster
 than the generic engine on a forward pass. The reference tests validate the
 generic engine, and `fast_path_equivalence_test.dart` checks that the two agree
-to 1e-12.
+to 1e-12. A model with `noiseScales` always takes the generic engine.
+
+**A step that crosses the end of a `NoiseScale` span is predicted in pieces**,
+one on each side, each with its own factor. Every component's transition
+composes, `A(s + t) = A(t) A(s)`, which `checkComponent` checks, so the pieces
+end where one step would, and the smoother needs only the whole step's
+transition. A span that starts before the first step moves the prior to its
+start, from where it is predicted to the first step in the same pieces.
 
 ## The smoother
 

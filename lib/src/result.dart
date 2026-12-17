@@ -77,14 +77,15 @@ Bands _bands(
   return (lo: lo, hi: hi);
 }
 
-/// The posterior of a model, evaluated at each requested output time.
+/// The moments of a model's signal and of each of its components at each
+/// output time: what [SmoothingResult] and [FilteringResult] share.
 ///
 /// Every array has the same length and the same ordering: the observation
 /// times, or the output grid if one was given. The arrays are read-only views.
 ///
 /// {@category Getting started}
-final class SmoothingResult {
-  SmoothingResult._({
+abstract final class PosteriorMoments {
+  PosteriorMoments._({
     required Float64List times,
     required Float64List mean,
     required Float64List variance,
@@ -93,9 +94,7 @@ final class SmoothingResult {
     required List<Float64List?> componentSlopes,
     required List<Float64List?> componentSlopeVariances,
     required this.trendIndex,
-    required this.logMarginalLikelihood,
     required this.measurementVariance,
-    required List<Coefficient> coefficients,
   }) : times = _view(times),
        mean = _view(mean),
        variance = _view(variance),
@@ -106,16 +105,15 @@ final class SmoothingResult {
        ],
        _componentSlopeVariances = [
          for (final s in componentSlopeVariances) s == null ? null : _view(s),
-       ],
-       coefficients = List.unmodifiable(coefficients);
+       ];
 
   /// Output times, ascending.
   final Float64List times;
 
   /// Posterior mean of the signal, `E[H(t) x(t) | y]`: the sum of every
   /// component's contribution, or of the components named by the `signal`
-  /// passed to `StructuralModel.smooth`. [componentMean] has each one on its
-  /// own.
+  /// passed to `StructuralModel.smooth` or `StructuralModel.filter`.
+  /// [componentMean] has each one on its own.
   final Float64List mean;
 
   /// Posterior variance of [mean]. This is uncertainty about the underlying
@@ -141,21 +139,8 @@ final class SmoothingResult {
   Float64List? get trendSlopeVariance =>
       trendIndex == null ? null : _componentSlopeVariances[trendIndex!];
 
-  /// `log p(y | theta)` from the forward pass, with the diffuse burn-in
-  /// excluded. The same number the textbook `O(N^3)` Gaussian process
-  /// likelihood would give.
-  ///
-  /// Under exact diffuse initialisation it is the *restricted* likelihood, so
-  /// it is comparable only across models that integrate out the same number of
-  /// flat directions. See [FitResult.isComparableWith].
-  final double logMarginalLikelihood;
-
   /// The model's measurement variance, needed for [predictiveInterval].
   final double measurementVariance;
-
-  /// Every regression coefficient in the model, in the order the regressors
-  /// appear across the model's components. Empty when there are none.
-  final List<Coefficient> coefficients;
 
   final List<Float64List> _componentMeans;
   final List<Float64List> _componentVariances;
@@ -168,15 +153,15 @@ final class SmoothingResult {
   /// Number of components in the model this came from.
   int get componentCount => _componentMeans.length;
 
-  /// Smoothed contribution of component [index] to the signal, where [index]
-  /// is the component's position in [StructuralModel.components].
+  /// Posterior mean of component [index]'s contribution to the signal, where
+  /// [index] is the component's position in [StructuralModel.components].
   Float64List componentMean(int index) => _componentMeans[index];
 
   /// Posterior variance of [componentMean].
   Float64List componentVariance(int index) => _componentVariances[index];
 
   /// Posterior mean of component [index]'s rate of change, or null when that
-  /// component has no rate state. See [Component.rateStateIndex].
+  /// component has no rate state. See `Component.rateStateIndex`.
   Float64List? componentSlope(int index) => _componentSlopes[index];
 
   /// Posterior variance of [componentSlope].
@@ -203,7 +188,8 @@ final class SmoothingResult {
   /// points should sit inside the 95% version of this band.
   ///
   /// Only the measurement noise is added: a component left out of the
-  /// `signal` passed to `StructuralModel.smooth` is in neither band.
+  /// `signal` passed to `StructuralModel.smooth` or `StructuralModel.filter`
+  /// is in neither band.
   Band predictiveInterval(int i, {double coverage = 0.95}) {
     final half =
         twoSidedZ(coverage) * math.sqrt(variance[i] + measurementVariance);
@@ -217,6 +203,40 @@ final class SmoothingResult {
   /// [predictiveInterval] at every output time, as two arrays to draw.
   Bands predictiveBand({double coverage = 0.95}) =>
       _bands(mean, variance, measurementVariance, coverage);
+}
+
+/// The posterior of a model given every observation, at each requested output
+/// time, from `StructuralModel.smooth`.
+///
+/// {@category Getting started}
+final class SmoothingResult extends PosteriorMoments {
+  SmoothingResult._({
+    required super.times,
+    required super.mean,
+    required super.variance,
+    required super.componentMeans,
+    required super.componentVariances,
+    required super.componentSlopes,
+    required super.componentSlopeVariances,
+    required super.trendIndex,
+    required super.measurementVariance,
+    required this.logMarginalLikelihood,
+    required List<Coefficient> coefficients,
+  }) : coefficients = List.unmodifiable(coefficients),
+       super._();
+
+  /// `log p(y | theta)` from the forward pass, with the diffuse burn-in
+  /// excluded. The same number the textbook `O(N^3)` Gaussian process
+  /// likelihood would give.
+  ///
+  /// Under exact diffuse initialisation it is the *restricted* likelihood, so
+  /// it is comparable only across models that integrate out the same number of
+  /// flat directions. See [FitResult.isComparableWith].
+  final double logMarginalLikelihood;
+
+  /// Every regression coefficient in the model, in the order the regressors
+  /// appear across the model's components. Empty when there are none.
+  final List<Coefficient> coefficients;
 }
 
 /// Builds a [SmoothingResult]. Internal to the package.
@@ -244,6 +264,54 @@ SmoothingResult newSmoothingResult({
   logMarginalLikelihood: logMarginalLikelihood,
   measurementVariance: measurementVariance,
   coefficients: coefficients,
+);
+
+/// What a model knew at each requested output time: the moments given the
+/// observations up to that time, from `StructuralModel.filter`.
+///
+/// At an observation time they include that observation, and at a grid time
+/// between observations they are the forecast from those before it. Under
+/// `ExactDiffuse` an output time before the observations so far determine
+/// the model's flat directions, such as the first reading of a
+/// `LocalLinearTrend`, has a NaN mean and an infinite variance in every
+/// member.
+///
+/// {@category Getting started}
+final class FilteringResult extends PosteriorMoments {
+  FilteringResult._({
+    required super.times,
+    required super.mean,
+    required super.variance,
+    required super.componentMeans,
+    required super.componentVariances,
+    required super.componentSlopes,
+    required super.componentSlopeVariances,
+    required super.trendIndex,
+    required super.measurementVariance,
+  }) : super._();
+}
+
+/// Builds a [FilteringResult]. Internal to the package.
+FilteringResult newFilteringResult({
+  required Float64List times,
+  required Float64List mean,
+  required Float64List variance,
+  required double measurementVariance,
+  required List<Float64List> componentMeans,
+  required List<Float64List> componentVariances,
+  required List<Float64List?> componentSlopes,
+  required List<Float64List?> componentSlopeVariances,
+  required int? trendIndex,
+}) => FilteringResult._(
+  times: times,
+  mean: mean,
+  variance: variance,
+  componentMeans: componentMeans,
+  componentVariances: componentVariances,
+  componentSlopes: componentSlopes,
+  componentSlopeVariances: componentSlopeVariances,
+  trendIndex: trendIndex,
+  measurementVariance: measurementVariance,
 );
 
 /// The signal projected past the end of the data.

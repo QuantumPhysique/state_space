@@ -64,6 +64,40 @@ void main() {
     }
   });
 
+  test('filtering is what smoothing the readings so far says', () {
+    // At the last reading there is nothing later to smooth against, so each
+    // filtered step must be the end of a smoothing of the readings up to it.
+    final data = _series(n: 30);
+    final model = StructuralModel([
+      LocalLinearTrend(processVariance: 6e-4),
+      Matern.threeHalves(variance: 0.2, lengthScale: 7),
+    ], measurementVariance: 0.1);
+    final known = model.filter(data);
+
+    // One reading leaves the trend's slope, a flat direction, unknown.
+    expect(known.mean[0], isNaN);
+    expect(known.variance[0], double.infinity);
+    for (var k = 1; k < data.length; k++) {
+      final soFar = model.smooth(data.sublist(0, k + 1));
+      expect(known.mean[k], closeTo(soFar.mean.last, 1e-9));
+      expect(known.variance[k], closeTo(soFar.variance.last, 1e-10));
+      expect(known.trendSlope![k], closeTo(soFar.trendSlope!.last, 1e-9));
+      expect(
+        known.componentMean(1)[k],
+        closeTo(soFar.componentMean(1).last, 1e-9),
+      );
+    }
+
+    final between = [data[11].time + 0.3];
+    expect(
+      model.filter(data, grid: between).mean.single,
+      closeTo(
+        model.smooth(data.sublist(0, 12), grid: between).mean.single,
+        1e-9,
+      ),
+    );
+  });
+
   test('starting the horizon at the last observation reproduces it', () {
     final data = _series();
     final last = data.last.time;
